@@ -18,7 +18,7 @@ from ._grpcweb import (
 )
 from ._jwt import decode_jwt_claims
 from .exceptions import ApiError, AuthError
-from .models import Attachment, Chat, Message
+from .models import Attachment, Chat, CurrentUser, Message
 
 
 class AsyncUspacyChatClient:
@@ -65,6 +65,16 @@ class AsyncUspacyChatClient:
             raise AuthError(f"Authentication failed: {resp.text}")
         if not resp.is_success:
             raise ApiError(resp.status_code, resp.text)
+
+    async def get_current_user(self) -> CurrentUser:
+        """Profile of the authenticated user, including both id namespaces:
+        CurrentUser.id (used by reactions) and CurrentUser.auth_user_id (used as
+        Message.author_id)."""
+        resp = await self._http.get(
+            f"{self.base_url}/company/v1/users/me/", headers=self._auth_headers()
+        )
+        self._raise_for_status(resp)
+        return CurrentUser.from_dict(resp.json())
 
     # --- REST: chats & messages ---
     async def list_chats(

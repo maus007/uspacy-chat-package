@@ -5,6 +5,31 @@ from typing import Any
 
 
 @dataclass
+class CurrentUser:
+    id: int
+    auth_user_id: int
+    email: str
+    first_name: str
+    last_name: str
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> CurrentUser:
+        emails = d.get("email") or []
+        main_email = next((e.get("value", "") for e in emails if e.get("main")), "")
+        if not main_email and emails:
+            main_email = emails[0].get("value", "")
+        return cls(
+            id=d["id"],
+            auth_user_id=d.get("authUserId", 0),
+            email=main_email,
+            first_name=d.get("firstName", ""),
+            last_name=d.get("lastName", ""),
+            raw=d,
+        )
+
+
+@dataclass
 class Attachment:
     id: int
     entity_type: str

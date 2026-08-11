@@ -92,3 +92,25 @@ def test_get_messages_parses_response():
     request_url = responses.calls[0].request.url
     assert "chatId=chat-1" in request_url
     assert "limit=50" in request_url
+
+
+@responses.activate
+def test_get_current_user_parses_both_id_namespaces():
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/company/v1/users/me/",
+        json={
+            "id": 1,
+            "authUserId": 3717,
+            "email": [{"value": "user@example.com", "main": True}],
+            "firstName": "Oleh",
+            "lastName": "Kovalevskyi",
+        },
+        status=200,
+    )
+    client = UspacyChatClient(BASE_URL, jwt="token")
+    me = client.get_current_user()
+    assert me.id == 1
+    assert me.auth_user_id == 3717
+    assert me.email == "user@example.com"
+    assert me.first_name == "Oleh"

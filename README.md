@@ -65,6 +65,7 @@ asyncio.run(main())
 ### Автентифікація
 
 - `login(email, password)` — POST `/auth/v1/auth/sign_in/`, повертає JWT.
+- `get_current_user()` — профіль авторизованого користувача (`CurrentUser`). Має **два різні ID**: `id` (per-workspace ID, використовується в reactions) і `auth_user_id` (те саме значення, що й `Message.author_id` у повідомленнях чату) — це різні простори ID в одній системі, див. розділ "Протокол".
 
 ### Чати
 
