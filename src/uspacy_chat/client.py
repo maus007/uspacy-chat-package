@@ -16,8 +16,32 @@ from ._grpcweb import (
     encode_get_entities_reactions_request,
 )
 from ._jwt import decode_jwt_claims
+from ._payloads import (
+    MuteUntil,
+    chat_items,
+    members_payload,
+    mention_group_payload,
+    mute_payload,
+    quick_reply_payload,
+    read_messages_payload,
+    scheduled_message_payload,
+    scheduled_message_update,
+    update_chat_payload,
+)
 from .exceptions import ApiError, AuthError
-from .models import Attachment, Chat, CurrentUser, Message
+from .models import (
+    Attachment,
+    Chat,
+    CurrentUser,
+    MentionGroup,
+    Message,
+    Note,
+    QuickReply,
+    ScheduledMessage,
+    SearchResults,
+    User,
+    UserSettings,
+)
 
 
 class UspacyChatClient:
@@ -96,7 +120,7 @@ class UspacyChatClient:
             timeout=self.timeout,
         )
         self._raise_for_status(resp)
-        return [Chat.from_dict(c) for c in resp.json()]
+        return [Chat.from_dict(c) for c in chat_items(resp.json())]
 
     def get_messages(
         self,
@@ -132,6 +156,218 @@ class UspacyChatClient:
         )
         self._raise_for_status(resp)
         return [Message.from_dict(m) for m in resp.json()]
+
+    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        """Authenticated REST call; returns the decoded JSON body (None if empty)."""
+        resp = self._session.request(
+            method,
+            f"{self.base_url}{path}",
+            headers=self._auth_headers(),
+            timeout=self.timeout,
+            **kwargs,
+        )
+        self._raise_for_status(resp)
+        return resp.json() if resp.content else None
+
+    def get_chat(self, chat_id: str) -> Chat:
+        return Chat.from_dict(self._request("GET", f"/messenger/v1/chats/{chat_id}"))
+
+    def get_message(self, message_id: str) -> Message:
+        return Message.from_dict(self._request("GET", f"/messenger/v1/messages/{message_id}"))
+
+    def go_to_message(self, message_id: str) -> list[Message]:
+        """Window of messages around `message_id` (used to jump to a search hit)."""
+        data = self._request("GET", f"/messenger/v1/messages/{message_id}/goToMessage/")
+        return [Message.from_dict(m) for m in data]
+
+    # --- REST: search ---
+    def search_messages(self, query: str) -> list[Message]:
+        """Search messages across all chats the user can see."""
+        data = self._request("GET", "/messenger/v1/search/messages", params={"query": query})
+        return [Message.from_dict(m) for m in data]
+
+    def search_in_chat(self, chat_id: str, query: str, *, page: int | None = None) -> SearchResults:
+        params: dict[str, Any] = {"query": query}
+        if page is not None:
+            params["page"] = page
+        return SearchResults.from_dict(
+            self._request("GET", f"/messenger/v1/search/{chat_id}", params=params)
+        )
+
+    # --- REST: notes ---
+    def list_notes(self, chat_id: str) -> list[Note]:
+        data = self._request("GET", "/messenger/v1/notes", params={"chatId": chat_id})
+        return [Note.from_dict(n) for n in data]
+
+    def create_note(self, chat_id: str, text: str) -> Note:
+        """Also posts a SYSTEM message (meta.entity == "note") into the chat."""
+        data = self._request(
+            "POST", "/messenger/v1/notes", json={"chatId": chat_id, "text": text}
+        )
+        return Note.from_dict(data)
+
+    def update_note(self, note_id: str, text: str) -> Note:
+        data = self._request("PATCH", f"/messenger/v1/notes/{note_id}", json={"text": text})
+        return Note.from_dict(data)
+
+    def delete_note(self, note_id: str) -> Note:
+        return Note.from_dict(self._request("DELETE", f"/messenger/v1/notes/{note_id}"))
+
+    # --- REST: scheduled messages ---
+    def list_scheduled_messages(
+        self, chat_id: str, *, status: str = "pending"
+    ) -> list[ScheduledMessage]:
+        data = self._request(
+            "GET",
+            f"/messenger/v1/chats/{chat_id}/scheduled-messages",
+            params={"status": status},
+        )
+        return [ScheduledMessage.from_dict(m) for m in data]
+
+    def schedule_message(
+        self,
+        chat_id: str,
+        text: str,
+        send_at: int,
+        *,
+        mentioned: list[Any] | None = None,
+        attached_files: list[Attachment] | list[dict[str, Any]] | None = None,
+        message_id: str | None = None,
+    ) -> ScheduledMessage:
+        """send_at is a unix timestamp in milliseconds."""
+        files = [a.to_payload() if isinstance(a, Attachment) else a for a in attached_files or []]
+        data = self._request(
+            "POST",
+            f"/messenger/v1/chats/{chat_id}/scheduled-messages",
+            json=scheduled_message_payload(
+                text, send_at, mentioned=mentioned, attached_files=files, message_id=message_id
+            ),
+        )
+        return ScheduledMessage.from_dict(data)
+
+    def update_scheduled_message(
+        self,
+        scheduled_id: str,
+        *,
+        text: str | None = None,
+        send_at: int | None = None,
+        mentioned: list[Any] | None = None,
+    ) -> ScheduledMessage:
+        data = self._request(
+            "PATCH",
+            f"/messenger/v1/scheduled-messages/{scheduled_id}",
+            json=scheduled_message_update(text=text, send_at=send_at, mentioned=mentioned),
+        )
+        return ScheduledMessage.from_dict(data)
+
+    def send_scheduled_message_now(self, scheduled_id: str) -> ScheduledMessage:
+        """The scheduled id becomes the id of the delivered Message."""
+        data = self._request("POST", f"/messenger/v1/scheduled-messages/{scheduled_id}/send-now")
+        return ScheduledMessage.from_dict(data)
+
+    def cancel_scheduled_message(self, scheduled_id: str) -> ScheduledMessage:
+        """Returns the record with status == "cancelled"."""
+        data = self._request("DELETE", f"/messenger/v1/scheduled-messages/{scheduled_id}")
+        return ScheduledMessage.from_dict(data)
+
+    # --- REST: quick replies ---
+    def list_quick_replies(
+        self,
+        *,
+        type: str = "messenger",
+        page: int = 1,
+        list_size: int | str = 20,
+        query: str = "",
+    ) -> list[QuickReply]:
+        """list_size may be "all" to skip pagination."""
+        data = self._request(
+            "GET",
+            "/messenger/v1/quick-replies",
+            params={"type": type, "page": page, "list": list_size, "q": query},
+        )
+        return [QuickReply.from_dict(r) for r in data["data"]]
+
+    def get_quick_reply(self, reply_id: str) -> QuickReply:
+        return QuickReply.from_dict(self._request("GET", f"/messenger/v1/quick-replies/{reply_id}"))
+
+    def create_quick_reply(self, name: str, message: str, **kwargs: Any) -> QuickReply:
+        data = self._request(
+            "POST", "/messenger/v1/quick-replies", json=quick_reply_payload(name, message, **kwargs)
+        )
+        return QuickReply.from_dict(data)
+
+    def update_quick_reply(
+        self, reply_id: str, name: str, message: str, **kwargs: Any
+    ) -> QuickReply:
+        data = self._request(
+            "PATCH",
+            f"/messenger/v1/quick-replies/{reply_id}",
+            json={**quick_reply_payload(name, message, **kwargs), "messageFormat": "markdown"},
+        )
+        return QuickReply.from_dict(data)
+
+    def set_quick_reply_status(self, reply_id: str, active: bool) -> QuickReply:
+        status = "active" if active else "inactive"
+        data = self._request("PATCH", f"/messenger/v1/quick-replies/{reply_id}/status/{status}")
+        return QuickReply.from_dict(data)
+
+    def delete_quick_reply(self, reply_id: str) -> None:
+        self._request("DELETE", f"/messenger/v1/quick-replies/{reply_id}")
+
+    # --- REST: custom mention groups ---
+    def list_mention_groups(self) -> list[MentionGroup]:
+        return [MentionGroup.from_dict(g) for g in self._request("GET", "/messenger/v1/mentions")]
+
+    def create_mention_group(
+        self,
+        name: str,
+        *,
+        users: Iterable[int] = (),
+        groups: Iterable[Any] = (),
+        departments: Iterable[Any] = (),
+    ) -> MentionGroup:
+        data = self._request(
+            "POST",
+            "/messenger/v1/mentions",
+            json=mention_group_payload(name, users=users, groups=groups, departments=departments),
+        )
+        return MentionGroup.from_dict(data)
+
+    def update_mention_group(self, group_id: str, **fields: Any) -> MentionGroup:
+        """fields are the raw API keys to change, e.g. users=[...], name="..."."""
+        data = self._request("PATCH", f"/messenger/v1/mentions/{group_id}", json=fields)
+        return MentionGroup.from_dict(data)
+
+    def delete_mention_group(self, group_id: str) -> MentionGroup:
+        return MentionGroup.from_dict(self._request("DELETE", f"/messenger/v1/mentions/{group_id}"))
+
+    # --- REST: user settings & directory ---
+    def get_user_settings(self) -> UserSettings:
+        data = self._request("GET", "/messenger/v1/user-settings")
+        return UserSettings.from_dict(data[0] if isinstance(data, list) else data)
+
+    def update_user_settings(
+        self,
+        *,
+        internal_sound: bool | None = None,
+        external_sound: bool | None = None,
+    ) -> UserSettings:
+        body: dict[str, Any] = {}
+        if internal_sound is not None:
+            body["isInternalMsgSoundEnabled"] = internal_sound
+        if external_sound is not None:
+            body["isExternalMsgSoundEnabled"] = external_sound
+        return UserSettings.from_dict(self._request("PATCH", "/messenger/v1/user-settings", json=body))
+
+    def list_users(self) -> list[User]:
+        """All company users. Chat members/mentions use User.auth_user_id."""
+        data = self._request("GET", "/company/v1/users", params={"list": "all", "show": "all"})
+        return [User.from_dict(u) for u in data]
+
+    def get_online_users(self) -> dict[int, dict[str, Any]]:
+        """Presence keyed by User.id: {"isOnline": bool, "lastSeenAt": unix seconds | None}."""
+        data = self._request("GET", "/company/v1/users/online")
+        return {int(k): v for k, v in data.items()}
 
     def upload_attachment(self, message_id: str, file_path: str) -> Attachment:
         with open(file_path, "rb") as f:
@@ -319,3 +555,90 @@ class UspacyChatClient:
 
     def typing_end(self, chat_id: str) -> None:
         self._sio.emit("userTypingEnd", chat_id)
+
+    # --- chat management (Socket.IO) ---
+    def update_chat(
+        self,
+        chat: Chat,
+        *,
+        name: str | None = None,
+        picture_url: str | None = None,
+        anyone_can_change_members: bool | None = None,
+    ) -> None:
+        """Rename / change picture / toggle "anyone can invite" on a group chat.
+        Fire-and-forget: the server answers with an `updateChat` event, no ack."""
+        self._sio.emit(
+            "updateChat",
+            update_chat_payload(
+                chat,
+                name=name,
+                picture_url=picture_url,
+                anyone_can_change_members=anyone_can_change_members,
+            ),
+        )
+
+    def add_members(self, chat_id: str, member_ids: Iterable[int], timeout: float = 10.0) -> Chat:
+        """member_ids are User.auth_user_id values."""
+        result = self._sio.call("addMembers", members_payload(chat_id, member_ids), timeout=timeout)
+        return Chat.from_dict(result)
+
+    def delete_members(
+        self, chat_id: str, member_ids: Iterable[int], timeout: float = 10.0
+    ) -> Chat:
+        result = self._sio.call(
+            "deleteMembers", members_payload(chat_id, member_ids), timeout=timeout
+        )
+        return Chat.from_dict(result)
+
+    def delete_chat(self, chat_id: str, timeout: float = 10.0) -> Chat:
+        """Deletes the chat and all its messages for everyone. Irreversible."""
+        return Chat.from_dict(self._sio.call("deleteChat", chat_id, timeout=timeout))
+
+    def mute_chat(self, chat_id: str, until: MuteUntil = "forever", timeout: float = 10.0) -> Any:
+        """`until`: unix timestamp in ms, or "forever". Returns the mute record."""
+        return self._sio.call("muteChat", mute_payload(chat_id, until), timeout=timeout)
+
+    def unmute_chat(self, chat_id: str, timeout: float = 10.0) -> Any:
+        return self._sio.call("unmuteChat", chat_id, timeout=timeout)
+
+    def pin_chat(self, chat_id: str) -> None:
+        """Pin to the top of the chat list (per user). Fire-and-forget."""
+        self._sio.emit("pinChat", chat_id)
+
+    def unpin_chat(self, chat_id: str) -> None:
+        self._sio.emit("unpinChat", chat_id)
+
+    def mark_chat_read(self, chat_id: str, timeout: float = 10.0) -> Any:
+        return self._sio.call("readAllMessages", chat_id, timeout=timeout)
+
+    def mark_all_chats_read(self, timeout: float = 10.0) -> Any:
+        """Returns {"chatsIds": [...], "userId": ...} for the chats that were unread."""
+        return self._sio.call("readAllChatsMessages", timeout=timeout)
+
+    def mark_messages_read(self, chat_id: str, message_ids: Iterable[str]) -> None:
+        """Fire-and-forget read receipt for specific messages."""
+        self._sio.emit("readMessages", read_messages_payload(chat_id, message_ids))
+
+    def set_chat_active(self, chat_id: str, active: bool, timeout: float = 10.0) -> Chat:
+        """EXTERNAL chats: True takes an undistributed chat into work ("Відповісти"),
+        False finishes the dialog."""
+        result = self._sio.call(
+            "setActiveChatValue", {"id": chat_id, "value": active}, timeout=timeout
+        )
+        return Chat.from_dict(result)
+
+    def transfer_chat(
+        self, chat_id: str, to_member_id: int, *, from_member_id: int, timeout: float = 10.0
+    ) -> Chat:
+        """EXTERNAL chats ("Перенаправити"): hand the chat over to another employee.
+        The web client does exactly addMembers + deleteMembers."""
+        self.add_members(chat_id, [to_member_id], timeout=timeout)
+        return self.delete_members(chat_id, [from_member_id], timeout=timeout)
+
+    # --- generic realtime events ---
+    def on_event(self, event: str, callback: Callable[[Any], None]) -> None:
+        """Subscribe to any server event by name, e.g. "updateChat", "addMembers",
+        "deleteMembers", "deleteChat", "muteChat", "chatUpserted", "readAllMessages",
+        "scheduledMessageCreated", "scheduledMessageUpdated". The callback receives
+        the raw decoded payload."""
+        self._sio.on(event, callback)

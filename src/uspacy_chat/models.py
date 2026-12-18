@@ -118,6 +118,188 @@ class Message:
 
 
 @dataclass
+class Note:
+    id: str
+    chat_id: str
+    text: str
+    author_id: int
+    created_at: int
+    message_id: str = ""
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Note:
+        return cls(
+            id=d["id"],
+            chat_id=d.get("chatId", ""),
+            text=d.get("text", ""),
+            author_id=d.get("authorId", 0),
+            created_at=d.get("createdAt", 0),
+            message_id=d.get("messageId", ""),
+            raw=d,
+        )
+
+
+@dataclass
+class ScheduledMessage:
+    id: str
+    chat_id: str
+    message: str
+    send_at: int
+    status: str
+    author_id: int = 0
+    mentioned: list[Any] = field(default_factory=list)
+    attached_files: list[Attachment] = field(default_factory=list)
+    sent_message_id: str | None = None
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ScheduledMessage:
+        return cls(
+            id=d["id"],
+            chat_id=d.get("chatId", ""),
+            message=d.get("message", ""),
+            send_at=d.get("sendAt", 0),
+            status=d.get("status", ""),
+            author_id=d.get("authorId", 0),
+            mentioned=d.get("mentioned", []),
+            attached_files=[Attachment.from_dict(a) for a in d.get("attachedFiles", [])],
+            sent_message_id=d.get("sentMessageId"),
+            raw=d,
+        )
+
+
+@dataclass
+class QuickReply:
+    id: str
+    name: str
+    message: str
+    status: str
+    type: str
+    owner_id: int = 0
+    created_at: int = 0
+    updated_at: int = 0
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> QuickReply:
+        return cls(
+            id=d["id"],
+            name=d.get("name", ""),
+            message=d.get("message", ""),
+            status=d.get("status", ""),
+            type=d.get("type", ""),
+            owner_id=d.get("ownerId", 0),
+            created_at=d.get("createdAt", 0),
+            updated_at=d.get("updatedAt", 0),
+            raw=d,
+        )
+
+
+@dataclass
+class MentionGroup:
+    """A custom @-mention group ("Групи" in the mention picker)."""
+
+    id: str
+    name: str
+    users: list[int] = field(default_factory=list)
+    groups: list[Any] = field(default_factory=list)
+    departments: list[Any] = field(default_factory=list)
+    type: str = "custom"
+    owner_id: int = 0
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MentionGroup:
+        return cls(
+            id=d["id"],
+            name=d.get("name", ""),
+            users=d.get("users", []),
+            groups=d.get("groups", []),
+            departments=d.get("departments", []),
+            type=d.get("type", "custom"),
+            owner_id=d.get("ownerId", 0),
+            raw=d,
+        )
+
+
+@dataclass
+class UserSettings:
+    auth_user_id: int
+    internal_sound_enabled: bool
+    external_sound_enabled: bool
+    id: str = ""
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> UserSettings:
+        return cls(
+            auth_user_id=d.get("authUserId", 0),
+            internal_sound_enabled=d.get("isInternalMsgSoundEnabled", False),
+            external_sound_enabled=d.get("isExternalMsgSoundEnabled", False),
+            id=d.get("id", ""),
+            raw=d,
+        )
+
+
+@dataclass
+class SearchResults:
+    """Result of search_in_chat(): messages, files and links matched in one chat."""
+
+    messages: list[Message] = field(default_factory=list)
+    files: list[Any] = field(default_factory=list)
+    links: list[Any] = field(default_factory=list)
+    messages_total: int = 0
+    files_total: int = 0
+    links_total: int = 0
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> SearchResults:
+        return cls(
+            messages=[Message.from_dict(m) for m in d.get("messages", [])],
+            files=d.get("files", []),
+            links=d.get("links", []),
+            messages_total=d.get("messagesMeta", {}).get("total", 0),
+            files_total=d.get("filesMeta", {}).get("total", 0),
+            links_total=d.get("linksMeta", {}).get("total", 0),
+            raw=d,
+        )
+
+
+@dataclass
+class User:
+    """A company user (employee) from /company/v1/users. `auth_user_id` is the id
+    used in Chat.members, Message.author_id and Message.mentioned."""
+
+    id: int
+    auth_user_id: int
+    first_name: str
+    last_name: str
+    email: str
+    active: bool = True
+    is_app_bot: bool = False
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> User:
+        emails = d.get("email") or []
+        main_email = next((e.get("value", "") for e in emails if e.get("main")), "")
+        if not main_email and emails:
+            main_email = emails[0].get("value", "")
+        return cls(
+            id=d["id"],
+            auth_user_id=d.get("authUserId", 0),
+            first_name=d.get("firstName", ""),
+            last_name=d.get("lastName", ""),
+            email=main_email,
+            active=d.get("active", True),
+            is_app_bot=d.get("is_app_bot", False),
+            raw=d,
+        )
+
+
+@dataclass
 class Chat:
     id: str
     name: str
@@ -129,6 +311,8 @@ class Chat:
     unread_count: int = 0
     created_at: int = 0
     last_message: Message | None = None
+    assigned: bool = False
+    general_settings: dict[str, Any] = field(default_factory=dict)
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @classmethod
@@ -145,5 +329,7 @@ class Chat:
             unread_count=d.get("unreadCount", 0),
             created_at=d.get("createdAt", 0),
             last_message=Message.from_dict(last_message) if last_message else None,
+            assigned=d.get("assigned", False),
+            general_settings=d.get("generalSettings", {}),
             raw=d,
         )

@@ -114,3 +114,112 @@ def test_get_current_user_parses_both_id_namespaces():
     assert me.auth_user_id == 3717
     assert me.email == "user@example.com"
     assert me.first_name == "Oleh"
+
+
+@responses.activate
+def test_schedule_message_posts_expected_body():
+    responses.add(
+        responses.POST,
+        f"{BASE_URL}/messenger/v1/chats/chat-1/scheduled-messages",
+        json={
+            "id": "s1",
+            "chatId": "chat-1",
+            "message": "later",
+            "sendAt": 1000,
+            "status": "pending",
+            "authorId": 1,
+        },
+        status=201,
+    )
+    client = UspacyChatClient(BASE_URL, jwt="token")
+    scheduled = client.schedule_message("chat-1", "later", 1000, message_id="s1")
+    assert scheduled.status == "pending"
+
+    import json
+
+    body = json.loads(responses.calls[0].request.body)
+    assert body == {"id": "s1", "message": "later", "mentioned": [], "sendAt": 1000}
+
+
+@responses.activate
+def test_notes_crud_urls_and_verbs():
+    note = {"id": "n1", "chatId": "chat-1", "text": "t", "authorId": 1, "createdAt": 1}
+    responses.add(responses.POST, f"{BASE_URL}/messenger/v1/notes", json=note, status=201)
+    responses.add(responses.PATCH, f"{BASE_URL}/messenger/v1/notes/n1", json=note, status=200)
+    responses.add(responses.DELETE, f"{BASE_URL}/messenger/v1/notes/n1", json=note, status=200)
+    client = UspacyChatClient(BASE_URL, jwt="token")
+    assert client.create_note("chat-1", "t").id == "n1"
+    assert client.update_note("n1", "t2").id == "n1"
+    assert client.delete_note("n1").id == "n1"
+
+
+@responses.activate
+def test_quick_reply_status_and_delete():
+    reply = {"id": "q1", "name": "n", "message": "m", "status": "inactive", "type": "messenger"}
+    responses.add(
+        responses.PATCH,
+        f"{BASE_URL}/messenger/v1/quick-replies/q1/status/inactive",
+        json=reply,
+        status=200,
+    )
+    responses.add(responses.DELETE, f"{BASE_URL}/messenger/v1/quick-replies/q1", status=200)
+    client = UspacyChatClient(BASE_URL, jwt="token")
+    assert client.set_quick_reply_status("q1", False).status == "inactive"
+    assert client.delete_quick_reply("q1") is None  # empty body
+
+
+@responses.activate
+def test_list_quick_replies_unwraps_data_envelope():
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/messenger/v1/quick-replies",
+        json={
+            "data": [{"id": "q1", "name": "n", "message": "m", "status": "active", "type": "messenger"}],
+            "meta": {"total": 1},
+        },
+        status=200,
+    )
+    client = UspacyChatClient(BASE_URL, jwt="token")
+    replies = client.list_quick_replies(list_size="all")
+    assert [r.id for r in replies] == ["q1"]
+    assert "list=all" in responses.calls[0].request.url
+
+
+@responses.activate
+def test_get_user_settings_unwraps_single_element_list():
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/messenger/v1/user-settings",
+        json=[{"authUserId": 5, "isInternalMsgSoundEnabled": True, "isExternalMsgSoundEnabled": False}],
+        status=200,
+    )
+    client = UspacyChatClient(BASE_URL, jwt="token")
+    assert client.get_user_settings().internal_sound_enabled is True
+
+
+@responses.activate
+def test_get_online_users_converts_keys_to_int():
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/company/v1/users/online",
+        json={"1": {"isOnline": True, "lastSeenAt": 10}},
+        status=200,
+    )
+    client = UspacyChatClient(BASE_URL, jwt="token")
+    assert client.get_online_users() == {1: {"isOnline": True, "lastSeenAt": 10}}
+
+
+@responses.activate
+def test_list_chats_unwraps_external_envelope_with_pinned_first():
+    def chat(cid):
+        return {"id": cid, "name": cid, "type": "EXTERNAL"}
+
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/messenger/v1/chats",
+        json={"pinned": [chat("p1")], "data": [chat("a"), chat("b")]},
+        status=200,
+    )
+    client = UspacyChatClient(BASE_URL, jwt="token")
+    chats = client.list_chats(type="EXTERNAL", external_statuses="active", limit=30)
+    assert [c.id for c in chats] == ["p1", "a", "b"]
