@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import uuid
 from typing import Any, Iterable, Union
+from urllib.parse import urlsplit, urlunsplit
 
-from .models import Chat
+from .models import Chat, Notification, NotificationSetting
 
 MuteUntil = Union[int, str]
 
@@ -126,3 +127,62 @@ def mention_group_payload(
         "departments": list(departments),
         "type": "custom",
     }
+
+
+def notifications_socket_url(base_url: str) -> str:
+    """The notifications Socket.IO host is the portal host with its first label
+    replaced by "sns": https://stage5.staging.uspacy.tech -> https://sns.staging.uspacy.tech,
+    https://acme.uspacy.eu -> https://sns.uspacy.eu."""
+    parts = urlsplit(base_url)
+    host = (parts.hostname or "").split(".", 1)
+    sns_host = f"sns.{host[1]}" if len(host) == 2 else f"sns.{host[0]}"
+    netloc = sns_host + (f":{parts.port}" if parts.port else "")
+    return urlunsplit((parts.scheme, netloc, "", "", ""))
+
+
+def mark_read_payload(notifications: Iterable[Notification]) -> dict[str, Any]:
+    """`filter` (required, non-empty) lists the notifications by `createdAt`. For a
+    single notification the web client also sends its id, used for the realtime echo."""
+    items = list(notifications)
+    payload: dict[str, Any] = {"filter": [{"createdAt": n.created_at} for n in items]}
+    if len(items) == 1:
+        payload["notificationId"] = items[0].id
+    return payload
+
+
+def apply_notification_setting(
+    settings: Iterable[NotificationSetting],
+    service: str,
+    recipient_type: str,
+    enabled: bool,
+    *,
+    entity: str | None = None,
+    action: str | None = None,
+) -> list[NotificationSetting]:
+    """Return the settings cells that change when one flag is set. Sets exactly the
+    targeted flag: the whole cell (no entity), an entity, or one action of an entity."""
+    if action is not None and entity is None:
+        raise ValueError("action requires entity")
+    changed: list[NotificationSetting] = []
+    for cell in settings:
+        if cell.service != service or cell.recipient_type != recipient_type:
+            continue
+        if entity is None:
+            cell.value = enabled
+        else:
+            matches = [e for e in cell.entities if e.entity == entity]
+            if not matches:
+                raise ValueError(f"no entity {entity!r} in {service}/{recipient_type}")
+            for e in matches:
+                if action is None:
+                    e.value = enabled
+                else:
+                    acts = [a for a in e.actions if a.action == action]
+                    if not acts:
+                        raise ValueError(f"no action {action!r} in entity {entity!r}")
+                    for a in acts:
+                        a.value = enabled
+        changed.append(cell)
+    if not changed:
+        raise ValueError(f"no setting for {service}/{recipient_type}")
+    return changed

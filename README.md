@@ -111,6 +111,16 @@ asyncio.run(main())
 - `list_quick_replies()`, `get_quick_reply(id)`, `create_quick_reply(name, message)`, `update_quick_reply(id, name, message)`, `set_quick_reply_status(id, active)`, `delete_quick_reply(id)`.
 - `list_mention_groups()`, `create_mention_group(name, users=)`, `update_mention_group(id, **fields)`, `delete_mention_group(id)`.
 
+### Сповіщення
+
+Сповіщення від усіх сервісів (завдання, CRM, стрічка новин, автоматизації…) — окремий сервіс і окремий сокет, див. [docs/API.md §16](docs/API.md#16-сповіщення).
+
+- `list_notifications(unread_only=, service=)` → `Notification` (`.service`, `.action`, `.entity`, `.read`, `.mentions(user_id)`); сервер віддає всі одразу, фільтри клієнтські.
+- `mark_notification_read(n)`, `mark_notifications_read(ns)`, `mark_all_notifications_read()`.
+- `get_notification_settings()`, `set_notification_setting(service, channel, enabled, entity=, action=)`, `update_notification_settings(cells)` — матриця сервіс × канал (`portal`/`web`/`desktop`/`mobile`/`email`) × сутність × дія.
+- `register_web_push(endpoint, p256dh, auth)`.
+- Realtime (окремий сокет): `connect_notifications()`, `on_notification(cb)`, `on_notifications_read(cb)`, `on_notification_event(name, cb)`, `disconnect_notifications()`.
+
 ### Користувачі та налаштування
 
 - `list_users()` (`User.auth_user_id` — ID для учасників і згадок), `get_online_users()`.
@@ -154,6 +164,7 @@ Reply — це `createMessage` з полем `parentMessage: <messageId>` (ря�
 
 - **«Позначити як спам та завершити»** для зовнішніх чатів і **згадки груп/відділів** — протокол не захоплено.
 - **Аватар групи** — `update_chat(picture_url=)` приймає лише готовий URL, завантаження зображення не відтворено.
+- **Сповіщення:** подію `pushNotification` живцем не спостерігали, приклади `data` відомі лише для сервісу `automations`; Web Push-реєстрація не перевірялась живим викликом.
 - **Віджети «Чат на сайт»**, **«Журнал звернень»** — не досліджувались.
 - **«Create a task» з повідомлення** — це інтеграція з модулем завдань/CRM, а не чат-функціонал, свідомо не реалізовано.
 

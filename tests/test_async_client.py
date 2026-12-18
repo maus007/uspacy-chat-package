@@ -86,3 +86,34 @@ async def test_async_cancel_scheduled_message_uses_delete():
     assert (await client.cancel_scheduled_message("s1")).status == "cancelled"
     assert route.called
     await client.aclose()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_async_list_and_mark_notifications_read():
+    import json
+
+    def notif(nid, created, read):
+        return {"id": nid, "createdAt": created, "read": read, "data": {"service": "crm"}}
+
+    respx.get(f"{BASE_URL}/notifications/v1/notifications").mock(
+        return_value=Response(200, json=[notif("a", 2, False), notif("b", 1, True)])
+    )
+    post = respx.post(f"{BASE_URL}/notifications/v1/notifications/mark-as-read").mock(
+        return_value=Response(201)
+    )
+    client = AsyncUspacyChatClient(BASE_URL, jwt="token")
+    unread = await client.list_notifications(unread_only=True)
+    assert [n.id for n in unread] == ["a"]
+    assert await client.mark_all_notifications_read() == 1
+    assert json.loads(post.calls.last.request.content) == {
+        "filter": [{"createdAt": 2}],
+        "notificationId": "a",
+    }
+    await client.aclose()
+
+
+def test_notifications_url_is_derived_and_overridable():
+    assert AsyncUspacyChatClient("https://p5.staging.uspacy.tech").notifications_url == "https://sns.staging.uspacy.tech"
+    custom = AsyncUspacyChatClient("https://p.uspacy.eu", notifications_url="https://x.example")
+    assert custom.notifications_url == "https://x.example"

@@ -21,6 +21,7 @@
 13. [Realtime: Socket.IO](#13-realtime-socketio)
 14. [Моделі даних](#14-моделі-даних)
 15. [Не реалізовано / відомі прогалини](#15-не-реалізовано--відомі-прогалини)
+16. [Сповіщення](#16-сповіщення)
 
 ---
 
@@ -257,7 +258,7 @@ client.send_message(chat_id, text, mentioned=[2268])
 
 ## 13. Realtime: Socket.IO
 
-Сервер: `wss://<portal>/messenger-websocket/` (Socket.IO v4, `transports=["websocket"]`), токен — `auth={"token": jwt}`. Веб-клієнт паралельно тримає другий сокет `wss://sns.<domain>/notifications-websocket/` для сповіщень; пакет його не використовує.
+Сервер: `wss://<portal>/messenger-websocket/` (Socket.IO v4, `transports=["websocket"]`), токен — `auth={"token": jwt}`. Для сповіщень веб-клієнт тримає другий сокет — `wss://sns.<domain>/notifications-websocket/`; див. [розділ 16](#16-сповіщення). Це окремі з'єднання: `connect()` не відкриває сокет сповіщень.
 
 Формат кадрів: `42["event", payload]` — подія без ack; `42<n>["event", payload]` — подія з ack-id `n`; `43<n>[ackPayload]` — відповідь на неї.
 
@@ -303,3 +304,104 @@ client.on_event("deleteMembers", handler)                        # async: handle
 - **Аватар групи** — завантаження зображення (`pictureUrl`) не відтворено; `update_chat(picture_url=...)` приймає лише готовий URL.
 - **Вкладки «Загальне» та «Історія»** панелі деталей чату — у UI «Скоро».
 - **Звуки/mute у Firestore:** веб-клієнт додатково слухає Firestore для UI-стану; пакет його не використовує.
+- **Сповіщення:** див. прогалини наприкінці [розділу 16](#16-сповіщення).
+
+---
+
+## 16. Сповіщення
+
+Сервіс `/notifications/v1` збирає сповіщення від **різних сервісів** (tasks, crm, news_feed, activities, automations/processes, u-approval, users, messenger) в один потік для дзвіночка в шапці порталу. Окремо від чату: власний REST, власний сокет.
+
+### REST
+
+| Метод | Шлях | Python |
+|---|---|---|
+| GET | `/notifications/v1/notifications` | `list_notifications(unread_only=, service=)` |
+| POST | `/notifications/v1/notifications/mark-as-read` | `mark_notification_read(n)`, `mark_notifications_read(ns)`, `mark_all_notifications_read()` |
+| GET | `/notifications/v1/settings` | `get_notification_settings()` |
+| POST | `/notifications/v1/settings` | `update_notification_settings(cells)`, `set_notification_setting(...)` |
+| POST | `/notifications/v1/push-notifications/web` | `register_web_push(endpoint, p256dh, auth)` |
+
+**Список.** Повертається масив **усіх** сповіщень користувача, найновіші першими. Сервер ігнорує будь-які параметри (`limit`, `list`, `page`, `offset`, `read`, `service`, `before`, `lastTimestamp` — перевірено, відповідь завжди та сама), тому `unread_only` і `service` у пакеті фільтрують на клієнті. Окремих ендпоінтів лічильника, видалення, отримання за id чи «позначити непрочитаним» немає (404).
+
+**Сповіщення:**
+
+```json
+{
+  "id": "361e3118-…", "recipient": 1, "createdAt": 1797418055702,
+  "topic": "custom", "type": "workers", "env": "production",
+  "read": false, "metadata": [],
+  "data": {
+    "service": "automations", "action": "create", "show": true,
+    "user_id": 1, "domain": "stage5.staging.uspacy.tech",
+    "timestamp": "2026-12-16T10:47:35.702Z", "root_parent": null,
+    "entity": {"id": 25, "entity_type": "workers", "entity_id": 25,
+               "title": "notifications.automations.automation.activated|оплата одразу",
+               "description": "notifications.automations.source.tariff"}
+  }
+}
+```
+
+- `createdAt` (мс) — **ключ**, яким сповіщення адресуються в `mark-as-read`; `id` — UUID.
+- `recipient` — внутрішній `User.id` (не `authUserId`). `data.user_id` — хто ініціював дію.
+- `data.service` — сервіс-джерело; може мати суфікс після `-` (`crm-…`), а стрічка новин приходить як `news_feed`. `Notification.service` повертає нормалізоване ім'я (`newsfeed`, `crm`, `tasks`, …).
+- `data.show == false` — технічні сповіщення, які веб-клієнт не показує (напр. `service: "users"`, `type: "user_status"` — зміна онлайн-статусу).
+- **Текст** формує клієнт: для автоматизацій `entity.title`/`description` — це i18n-ключ і параметр через `|` (`notifications.automations.automation.activated|оплата одразу` → «Умовну дію «оплата одразу» активовано», `…source.tariff` → «Джерело: обмеження тарифу»). Сервер готового тексту не віддає.
+- **Згадка** (вкладка «Згадки»): у `data.entity.mentioned.users` є `User.id` поточного користувача → `Notification.mentions(user_id)`. Вкладки «Усі / Непрочитані / Згадки» — суто клієнтські фільтри.
+- Відомі значення `data.action`: `create`, `update`, `delete`, `updateStage`; `topic` у зібраних даних завжди `custom`. На stage5 були лише сповіщення сервісу `automations` (типи `workers`, `workflows`); форму `data.entity` для tasks/crm/newsfeed/activities виведено з коду фронтенда (посилання на сутність, `table_name`, `root_parent`, `mentioned`), а не з живих прикладів.
+
+**Прочитання.** `POST /mark-as-read`, тіло:
+
+```json
+{"filter": [{"createdAt": 1797418055702}, {"createdAt": 1797411332482}], "notificationId": "361e3118-…"}
+```
+
+`filter` — **обов'язковий** непорожній масив (інакше 400 `filter should not be empty`); `notificationId` — необов'язковий, веб-клієнт шле його лише при кліку на одне сповіщення. «Позначити всі» = `filter` з `createdAt` усіх непрочитаних, без `notificationId`. Відповідь — 201 без тіла. Дія ідемпотентна.
+
+### Налаштування (що і куди сповіщати)
+
+Матриця **сервіс × канал → сутність → дія → bool**.
+
+```json
+{"service": "tasks", "recipient_type": "email", "value": true,
+ "entities": [{"entity": "task", "value": true,
+               "actions": [{"action": "create", "value": true},
+                           {"action": "comment.mentioned.create", "value": true}, …]}]}
+```
+
+- Сервіси: `tasks`, `crm`, `news_feed`, `activities`, `messenger`. Для `crm` кожна сутність портала (лідів, угод, смарт-об'єктів…) — окремий `entity`.
+- Канали (`recipient_type`): `portal` (дзвіночок), `web` (браузер), `desktop`, `mobile`, `email`. Комірка `(service, recipient_type)` унікальна.
+- Дії залежать від сутності: `create`, `update`, `delete`, `updateStage`, `remind`, `comment.create|update|delete`, `comment.mentioned.create|update`.
+- `messenger/portal` має `disabled: true` — користувач не може його змінити.
+- `POST /settings` приймає `{"settings": [комірки…]}` і **оновлює лише передані комірки** (за `service`+`recipient_type`), повертаючи повні налаштування; оновлена комірка в списку переміщується (порядок не гарантовано). Перевірено: зміна однієї дії й повернення дає ідентичний стан. `PUT`/`PATCH` дають 404. Прапорці `value` на рівні комірки/сутності/дії незалежні: перемикання дії не змінює батьківські `value`; чи каскадує сервер самостійно — не з'ясовано, тому `set_notification_setting` змінює рівно один прапорець.
+- UI-сторінка налаштувань (`/profile/<id>?tab=notificationsSettingsTab`) на момент перевірки показувала лише вкладки каналів без перемикачів, тож формат зібрано з REST, а не з UI.
+
+### Web Push
+
+`POST /push-notifications/web` реєструє підписку браузера, тіло — те, що повертає `PushManager.subscribe().toJSON()`: `{endpoint, expirationTime, keys:{p256dh, auth}}` → 201 `true`. Веб-клієнт викликає це при кожному завантаженні порталу. Захоплено з UI; **живим викликом пакета не перевірялось**, щоб не плодити фіктивні підписки.
+
+### Realtime
+
+Окремий Socket.IO-сервер: `wss://sns.<domain>/notifications-websocket/`, токен — `auth={"token": jwt}`. Хост виводиться з порталу заміною першого лейбла на `sns` (`stage5.staging.uspacy.tech` → `sns.staging.uspacy.tech`, `acme.uspacy.eu` → `sns.uspacy.eu`); перевизначається параметром `notifications_url=`. Сокет обслуговує й дублює події для чатів (`createMessage`, `muteChat`, … — це ті самі події, що й на messenger-сокеті).
+
+| Подія | Payload | Python |
+|---|---|---|
+| `pushNotification` | об'єкт сповіщення (див. вище) | `on_notification(cb)` |
+| `onReadNotifications` | `"<notificationId>"` або `null` (= прочитано все) | `on_notifications_read(cb)` |
+| `publish` | службові розсилки сервісів (напр. `service:"users"`, `type:"user_status"`) | `on_notification_event("publish", cb)` |
+| `pushNotificationDesktopApp` | варіант для десктоп-застосунку | `on_notification_event(...)` |
+
+Веб-клієнт, судячи з пошуку по його коду, нічого не emit-ить у цей сокет: `subscribe`/`publish` там — імена вхідних подій. Рядки `publish` і `pushNotificationDesktopApp` у таблиці виведено з коду фронтенда, живцем не спостерігались. `onReadNotifications` приходить усім сесіям користувача, зокрема тій, що викликала `mark-as-read` — на цьому перевірено живий прийом.
+
+```python
+client.connect_notifications()            # окремо від connect()
+client.on_notification(lambda n: print(n.service, n.entity.get("title")))
+client.on_notifications_read(lambda nid: print("read:", nid or "all"))
+```
+
+### Не реалізовано / не перевірено
+
+- Подію `pushNotification` живцем не спостерігав (її породжує дія іншого користувача чи сервісу; провокувати її змінами чужих автоматизацій/завдань не став). Форма payload — та сама, що в `GET /notifications`, за кодом фронтенда.
+- Сповіщення сервісів, крім `automations`, на stage5 відсутні — приклади `data` для tasks/crm/newsfeed/activities не зібрано.
+- Чи є нумерація сторінок на великих обсягах (список віддає все одразу) — не досліджувалось.
+- Кеш/ліміт кількості сповіщень на сервері — невідомі.

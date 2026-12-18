@@ -18,10 +18,13 @@ from ._grpcweb import (
 from ._jwt import decode_jwt_claims
 from ._payloads import (
     MuteUntil,
+    apply_notification_setting,
     chat_items,
+    mark_read_payload,
     members_payload,
     mention_group_payload,
     mute_payload,
+    notifications_socket_url,
     quick_reply_payload,
     read_messages_payload,
     scheduled_message_payload,
@@ -36,6 +39,8 @@ from .models import (
     MentionGroup,
     Message,
     Note,
+    Notification,
+    NotificationSetting,
     QuickReply,
     ScheduledMessage,
     SearchResults,
@@ -53,14 +58,17 @@ class UspacyChatClient:
         jwt: str | None = None,
         timeout: float = 15.0,
         socketio_path: str = "messenger-websocket",
+        notifications_url: str | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        self.notifications_url = notifications_url or notifications_socket_url(self.base_url)
         self.jwt = jwt
         self.refresh_token: str | None = None
         self.timeout = timeout
         self.socketio_path = socketio_path
         self._session = requests.Session()
         self._sio = socketio.Client()
+        self._notif_sio = socketio.Client()
 
     # --- auth ---
     def login(self, email: str, password: str) -> str:
@@ -369,6 +377,93 @@ class UspacyChatClient:
         data = self._request("GET", "/company/v1/users/online")
         return {int(k): v for k, v in data.items()}
 
+    # --- REST: notifications ---
+    def list_notifications(
+        self, *, unread_only: bool = False, service: str | None = None
+    ) -> list[Notification]:
+        """The server returns every notification at once, newest first, and ignores
+        paging/filter parameters; `unread_only` and `service` filter client-side
+        (`service` is the normalized Notification.service, e.g. "tasks")."""
+        data = self._request("GET", "/notifications/v1/notifications")
+        items = [Notification.from_dict(n) for n in data]
+        if unread_only:
+            items = [n for n in items if not n.read]
+        if service is not None:
+            items = [n for n in items if n.service == service]
+        return items
+
+    def mark_notifications_read(self, notifications: Iterable[Notification]) -> None:
+        """Mark the given notifications read. No-op for an empty list (the server
+        rejects an empty filter with 400)."""
+        items = list(notifications)
+        if items:
+            self._request(
+                "POST", "/notifications/v1/notifications/mark-as-read", json=mark_read_payload(items)
+            )
+
+    def mark_notification_read(self, notification: Notification) -> None:
+        self.mark_notifications_read([notification])
+
+    def mark_all_notifications_read(self) -> int:
+        """Marks every unread notification read; returns how many there were."""
+        unread = self.list_notifications(unread_only=True)
+        self.mark_notifications_read(unread)
+        return len(unread)
+
+    def get_notification_settings(self) -> list[NotificationSetting]:
+        """Preferences matrix: one NotificationSetting per (service, channel)."""
+        data = self._request("GET", "/notifications/v1/settings")
+        return [NotificationSetting.from_dict(s) for s in data]
+
+    def update_notification_settings(
+        self, settings: Iterable[NotificationSetting]
+    ) -> list[NotificationSetting]:
+        """Upsert the given cells (matched by service + recipient_type); cells you do
+        not pass are left alone. Returns the full settings after the change."""
+        data = self._request(
+            "POST",
+            "/notifications/v1/settings",
+            json={"settings": [s.to_payload() for s in settings]},
+        )
+        return [NotificationSetting.from_dict(s) for s in data]
+
+    def set_notification_setting(
+        self,
+        service: str,
+        recipient_type: str,
+        enabled: bool,
+        *,
+        entity: str | None = None,
+        action: str | None = None,
+    ) -> list[NotificationSetting]:
+        """Flip one flag: a whole service/channel cell, one entity, or one action of an
+        entity, e.g. set_notification_setting("tasks", "email", False, entity="task",
+        action="comment.create"). Only the targeted flag is changed."""
+        changed = apply_notification_setting(
+            self.get_notification_settings(),
+            service,
+            recipient_type,
+            enabled,
+            entity=entity,
+            action=action,
+        )
+        return self.update_notification_settings(changed)
+
+    def register_web_push(
+        self, endpoint: str, p256dh: str, auth: str, expiration_time: int | None = None
+    ) -> bool:
+        """Register a browser Web Push subscription (what PushManager.subscribe() returns)."""
+        data = self._request(
+            "POST",
+            "/notifications/v1/push-notifications/web",
+            json={
+                "endpoint": endpoint,
+                "expirationTime": expiration_time,
+                "keys": {"p256dh": p256dh, "auth": auth},
+            },
+        )
+        return bool(data)
+
     def upload_attachment(self, message_id: str, file_path: str) -> Attachment:
         with open(file_path, "rb") as f:
             files = {"files[]": (os.path.basename(file_path), f)}
@@ -642,3 +737,34 @@ class UspacyChatClient:
         "scheduledMessageCreated", "scheduledMessageUpdated". The callback receives
         the raw decoded payload."""
         self._sio.on(event, callback)
+
+    # --- notifications realtime (separate Socket.IO endpoint) ---
+    def connect_notifications(self, timeout: float = 10.0) -> None:
+        """Connect to the notifications socket (wss://sns.<domain>/notifications-websocket/)."""
+        if not self.jwt:
+            raise AuthError("Not authenticated: call login() or pass jwt=")
+        self._notif_sio.connect(
+            self.notifications_url,
+            socketio_path="notifications-websocket",
+            auth={"token": self.jwt},
+            transports=["websocket"],
+            wait_timeout=timeout,
+        )
+
+    def disconnect_notifications(self) -> None:
+        self._notif_sio.disconnect()
+
+    def on_notification(self, callback: Callable[[Notification], None]) -> None:
+        """A new notification was pushed (`pushNotification`). Check `Notification.show`:
+        the web client skips ones with show == False."""
+        self._notif_sio.on("pushNotification", lambda data: callback(Notification.from_dict(data)))
+
+    def on_notifications_read(self, callback: Callable[[str | None], None]) -> None:
+        """`onReadNotifications`: callback(notification_id), or callback(None) when all
+        were marked read (from this or another session)."""
+        self._notif_sio.on("onReadNotifications", lambda data=None: callback(data))
+
+    def on_notification_event(self, event: str, callback: Callable[[Any], None]) -> None:
+        """Raw subscription on the notifications socket, e.g. "publish" (service
+        broadcasts such as user_status) or "pushNotificationDesktopApp"."""
+        self._notif_sio.on(event, callback)

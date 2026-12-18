@@ -125,3 +125,65 @@ def test_chat_exposes_general_settings_and_assigned():
     )
     assert c.assigned is True
     assert c.general_settings["anyoneCanChangeMembers"] is True
+
+
+def _notification(**over):
+    d = {
+        "id": "n1",
+        "recipient": 1,
+        "createdAt": 1000,
+        "topic": "custom",
+        "type": "workers",
+        "env": "production",
+        "data": {
+            "service": "news_feed-post",
+            "action": "create",
+            "show": True,
+            "entity": {"title": "t", "mentioned": {"users": [1, 5]}},
+        },
+        "metadata": [],
+        "read": False,
+    }
+    d.update(over)
+    return d
+
+
+def test_notification_normalizes_service_and_exposes_data_helpers():
+    from uspacy_chat.models import Notification
+
+    n = Notification.from_dict(_notification())
+    assert n.service == "newsfeed"  # "news_feed-post" -> split on "-" and renamed
+    assert n.action == "create"
+    assert n.show is True
+    assert n.created_at == 1000 and n.read is False
+    assert n.mentions(5) is True
+    assert n.mentions(7) is False
+
+
+def test_notification_helpers_tolerate_missing_data():
+    from uspacy_chat.models import Notification
+
+    n = Notification.from_dict(_notification(data={}))
+    assert (n.service, n.action, n.entity, n.show) == ("", "", {}, False)
+    assert n.mentions(1) is False
+
+
+def test_notification_setting_roundtrip_preserves_payload():
+    from uspacy_chat.models import NotificationSetting
+
+    d = {
+        "service": "tasks",
+        "recipient_type": "email",
+        "value": True,
+        "entities": [
+            {
+                "entity": "task",
+                "value": True,
+                "actions": [{"action": "create", "value": True}, {"action": "remind", "value": False}],
+            }
+        ],
+    }
+    s = NotificationSetting.from_dict(d)
+    assert s.entities[0].actions[1].action == "remind"
+    assert s.to_payload() == d  # "disabled" omitted when False
+    assert NotificationSetting.from_dict({**d, "disabled": True}).to_payload()["disabled"] is True

@@ -300,6 +300,126 @@ class User:
 
 
 @dataclass
+class Notification:
+    """A notification from any uspacy service (tasks, crm, news_feed, activities,
+    automations, ...). `data` is service-specific; see docs/API.md §16."""
+
+    id: str
+    recipient: int
+    created_at: int
+    topic: str
+    type: str
+    env: str = ""
+    data: dict[str, Any] = field(default_factory=dict)
+    metadata: list[Any] = field(default_factory=list)
+    read: bool = False
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Notification:
+        return cls(
+            id=d["id"],
+            recipient=d.get("recipient", 0),
+            created_at=d.get("createdAt", 0),
+            topic=d.get("topic", ""),
+            type=d.get("type", ""),
+            env=d.get("env", ""),
+            data=d.get("data", {}),
+            metadata=d.get("metadata", []),
+            read=d.get("read", False),
+            raw=d,
+        )
+
+    @property
+    def service(self) -> str:
+        """Normalized originating service: "tasks", "crm", "newsfeed", "automations", ...
+        (the raw value may carry a "-suffix", and the feed calls itself "news_feed")."""
+        raw = self.data.get("service", "")
+        return raw.split("-")[0].replace("news_feed", "newsfeed")
+
+    @property
+    def action(self) -> str:
+        return self.data.get("action", "")
+
+    @property
+    def entity(self) -> dict[str, Any]:
+        return self.data.get("entity") or {}
+
+    @property
+    def show(self) -> bool:
+        """False for technical notifications the web client does not display."""
+        return bool(self.data.get("show"))
+
+    def mentions(self, user_id: int) -> bool:
+        """True if this notification mentions the user (`user_id` is User.id, the
+        internal id, as the web client's "Згадки" tab does)."""
+        return user_id in (self.entity.get("mentioned") or {}).get("users", [])
+
+
+@dataclass
+class NotificationActionSetting:
+    action: str
+    value: bool
+
+
+@dataclass
+class NotificationEntitySetting:
+    entity: str
+    value: bool
+    actions: list[NotificationActionSetting] = field(default_factory=list)
+
+
+@dataclass
+class NotificationSetting:
+    """One cell of the notification-preferences matrix: a service delivered through
+    one channel (`recipient_type`: portal | web | desktop | mobile | email)."""
+
+    service: str
+    recipient_type: str
+    value: bool
+    entities: list[NotificationEntitySetting] = field(default_factory=list)
+    disabled: bool = False
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> NotificationSetting:
+        return cls(
+            service=d["service"],
+            recipient_type=d["recipient_type"],
+            value=d.get("value", False),
+            disabled=d.get("disabled", False),
+            entities=[
+                NotificationEntitySetting(
+                    entity=e["entity"],
+                    value=e.get("value", False),
+                    actions=[
+                        NotificationActionSetting(a["action"], a.get("value", False))
+                        for a in e.get("actions", [])
+                    ],
+                )
+                for e in d.get("entities", [])
+            ],
+        )
+
+    def to_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "service": self.service,
+            "recipient_type": self.recipient_type,
+            "value": self.value,
+            "entities": [
+                {
+                    "entity": e.entity,
+                    "value": e.value,
+                    "actions": [{"action": a.action, "value": a.value} for a in e.actions],
+                }
+                for e in self.entities
+            ],
+        }
+        if self.disabled:
+            payload["disabled"] = True
+        return payload
+
+
+@dataclass
 class Chat:
     id: str
     name: str

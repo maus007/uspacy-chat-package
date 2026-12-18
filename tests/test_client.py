@@ -223,3 +223,98 @@ def test_list_chats_unwraps_external_envelope_with_pinned_first():
     client = UspacyChatClient(BASE_URL, jwt="token")
     chats = client.list_chats(type="EXTERNAL", external_statuses="active", limit=30)
     assert [c.id for c in chats] == ["p1", "a", "b"]
+
+
+def _notif(nid, created, read, service="tasks"):
+    return {
+        "id": nid,
+        "recipient": 1,
+        "createdAt": created,
+        "topic": "custom",
+        "type": "task",
+        "data": {"service": service, "action": "create", "show": True},
+        "metadata": [],
+        "read": read,
+    }
+
+
+@responses.activate
+def test_list_notifications_filters_client_side():
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/notifications/v1/notifications",
+        json=[_notif("a", 3, False), _notif("b", 2, True), _notif("c", 1, False, service="automations")],
+        status=200,
+    )
+    client = UspacyChatClient(BASE_URL, jwt="token")
+    assert [n.id for n in client.list_notifications()] == ["a", "b", "c"]
+    assert [n.id for n in client.list_notifications(unread_only=True)] == ["a", "c"]
+    assert [n.id for n in client.list_notifications(service="automations")] == ["c"]
+    assert "limit" not in responses.calls[0].request.url  # server ignores paging params
+
+
+@responses.activate
+def test_mark_all_notifications_read_posts_createdat_filter_for_unread_only():
+    import json
+
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/notifications/v1/notifications",
+        json=[_notif("a", 3, False), _notif("b", 2, True), _notif("c", 1, False)],
+        status=200,
+    )
+    responses.add(
+        responses.POST, f"{BASE_URL}/notifications/v1/notifications/mark-as-read", status=201
+    )
+    client = UspacyChatClient(BASE_URL, jwt="token")
+    assert client.mark_all_notifications_read() == 2
+    body = json.loads(responses.calls[1].request.body)
+    assert body == {"filter": [{"createdAt": 3}, {"createdAt": 1}]}
+
+
+@responses.activate
+def test_mark_notifications_read_is_noop_for_empty_list():
+    client = UspacyChatClient(BASE_URL, jwt="token")
+    client.mark_notifications_read([])  # server would answer 400 for an empty filter
+    assert len(responses.calls) == 0
+
+
+@responses.activate
+def test_set_notification_setting_posts_only_changed_cell():
+    import json
+
+    cell = lambda ch: {
+        "service": "tasks",
+        "recipient_type": ch,
+        "value": True,
+        "entities": [{"entity": "task", "value": True, "actions": [{"action": "create", "value": True}]}],
+    }
+    responses.add(
+        responses.GET, f"{BASE_URL}/notifications/v1/settings", json=[cell("email"), cell("portal")], status=200
+    )
+    responses.add(
+        responses.POST, f"{BASE_URL}/notifications/v1/settings", json=[cell("email"), cell("portal")], status=201
+    )
+    client = UspacyChatClient(BASE_URL, jwt="token")
+    client.set_notification_setting("tasks", "email", False, entity="task", action="create")
+    body = json.loads(responses.calls[1].request.body)
+    assert len(body["settings"]) == 1
+    sent = body["settings"][0]
+    assert sent["recipient_type"] == "email"
+    assert sent["entities"][0]["actions"][0]["value"] is False
+
+
+@responses.activate
+def test_register_web_push_body_shape():
+    import json
+
+    responses.add(
+        responses.POST, f"{BASE_URL}/notifications/v1/push-notifications/web", json=True, status=201
+    )
+    client = UspacyChatClient(BASE_URL, jwt="token")
+    assert client.register_web_push("https://fcm/x", "P", "A") is True
+    assert json.loads(responses.calls[0].request.body) == {
+        "endpoint": "https://fcm/x",
+        "expirationTime": None,
+        "keys": {"p256dh": "P", "auth": "A"},
+    }
